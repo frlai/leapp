@@ -62,15 +62,17 @@ def _shape_tensor(x):
 
 
 class TestDataDependentShapes(LEAPPFunctionalTestBase):
-    def _export_and_check(self, fn):
+    def _export_and_check(self, fn, backend="onnx-torchscript"):
         leapp.start(self.TEST_GRAPH_NAME, max_cached_io=len(SAMPLES))
         for sample in SAMPLES:
             x = annotate.input_tensors("node", [TensorSemantics("x", sample)])
             annotate.output_tensors(
                 "node",
                 [TensorSemantics("y", fn(x))],
-                export_with="onnx-torchscript",
-                backend_params={"opset_version": 17},
+                export_with=backend,
+                backend_params={"opset_version": 17}
+                if backend == "onnx-torchscript"
+                else {},
             )
         leapp.stop()
         # Validation replays every cached sample, so a baked count fails here.
@@ -79,9 +81,12 @@ class TestDataDependentShapes(LEAPPFunctionalTestBase):
         manager = InferenceManager(
             f"{self.TEST_GRAPH_NAME}/{self.TEST_GRAPH_NAME}.yaml"
         )
+        device = manager.nodes["node"].device
         for value in (*SAMPLES, UNSEEN):
-            actual = torch.as_tensor(manager.run_policy({"node/x": value})["node/y"])
-            torch.testing.assert_close(actual.float(), fn(value).float())
+            actual = torch.as_tensor(
+                manager.run_policy({"node/x": value.to(device)})["node/y"]
+            )
+            torch.testing.assert_close(actual.cpu().float(), fn(value).float())
 
     def test_reshape_with_nonzero_count(self):
         self._export_and_check(_shape_index)
@@ -94,6 +99,16 @@ class TestDataDependentShapes(LEAPPFunctionalTestBase):
 
     def test_tensor_built_from_shape(self):
         self._export_and_check(_shape_tensor)
+
+    def test_strided_assignment_to_data_dependent_tensor(self):
+        def assign(x):
+            selected = x[x > 0, None].expand(-1, 6).clone()
+            selected[:, 1::3] = selected[:, 2::3] + 10
+            return selected.sum(dim=0, keepdim=True)
+
+        for backend in ("onnx-torchscript", "pt2"):
+            with self.subTest(backend=backend):
+                self._export_and_check(assign, backend=backend)
 
     def test_declared_axis_bounds_data_dependent_output(self):
         """A declared output axis bounds a size the exporter cannot bound.

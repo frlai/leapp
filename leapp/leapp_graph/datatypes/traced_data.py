@@ -14,6 +14,7 @@ from typing import Any, Set, Optional
 from torch.fx.proxy import Proxy
 from leapp.utils.logging import _get_logger
 from leapp.utils.dtype import dtype_to_name
+from leapp.utils.shape_contracts import has_variable_inputs
 
 from .proxy import bind_proxy, update_proxy
 
@@ -718,19 +719,42 @@ class TracedData(ABC):
         tensor_shape = tuple(destination.shape)
         real_key = self._tensor_index_key(key)
         target_shape = tuple(destination[real_key].shape)
+        dynamic = getattr(self, "_data_dependent_shape", False) or has_variable_inputs(
+            self._context
+        )
 
-        flat_positions = torch.arange(
-            destination.numel(), dtype=torch.long, device=destination.device
-        ).reshape(tensor_shape)
-        if TracedData.find_traced_data(key) is None:
+        if dynamic:
+            # A slice can be static while its destination length comes from
+            # tokenization or nonzero(). Build positions from runtime sizes.
+            tensor_shape = self._context.tracer.create_proxy(
+                "call_function", getattr, (self.proxy, "shape"), {}
+            )
+            count = self._context.tracer.create_proxy(
+                "call_method", "numel", (self.proxy,), {}
+            )
+            positions_proxy = self._context.tracer.create_proxy(
+                "call_function",
+                torch.arange,
+                (count,),
+                {"dtype": torch.long, "device": destination.device},
+            )
+            positions_proxy = self._context.tracer.create_proxy(
+                "call_method", "reshape", (positions_proxy, tensor_shape), {}
+            )
+        else:
+            flat_positions = torch.arange(
+                destination.numel(), dtype=torch.long, device=destination.device
+            ).reshape(tensor_shape)
+        if not dynamic and TracedData.find_traced_data(key) is None:
             flat_indices = flat_positions[real_key].reshape(-1)
             indices_proxy = self._register_setitem_tensor(
                 flat_indices, "_setitem_indices"
             )
         else:
-            positions_proxy = self._register_setitem_tensor(
-                flat_positions, "_setitem_positions"
-            )
+            if not dynamic:
+                positions_proxy = self._register_setitem_tensor(
+                    flat_positions, "_setitem_positions"
+                )
             selected_proxy = self._lower_index_key(positions_proxy, key)
             indices_proxy = self._context.tracer.create_proxy(
                 "call_method", "reshape", (selected_proxy, (-1,)), {}
@@ -744,7 +768,11 @@ class TracedData(ABC):
                 device=destination.device,
             )
             one_element = source_tensor.numel() == 1
-            if not one_element and tuple(source_tensor.shape) != target_shape:
+            if (
+                not dynamic
+                and not one_element
+                and tuple(source_tensor.shape) != target_shape
+            ):
                 source_tensor = torch.broadcast_to(source_tensor, target_shape).clone()
             source_proxy = self._register_setitem_tensor(
                 source_tensor, "_setitem_value"
@@ -752,7 +780,8 @@ class TracedData(ABC):
         else:
             one_element = math.prod(getattr(real_value, "shape", ())) == 1
             if (
-                not one_element
+                not dynamic
+                and not one_element
                 and tuple(getattr(real_value, "shape", ())) != target_shape
             ):
                 source_proxy = self._context.tracer.create_proxy(
@@ -766,6 +795,11 @@ class TracedData(ABC):
         source_proxy = self._context.tracer.create_proxy(
             "call_method", "to", (source_proxy, destination_proxy), {}
         )
+        if dynamic:
+            target = self._lower_index_key(destination_proxy, key)
+            source_proxy = self._context.tracer.create_proxy(
+                "call_method", "expand_as", (source_proxy, target), {}
+            )
         flat_source_proxy = self._context.tracer.create_proxy(
             "call_method", "reshape", (source_proxy, (-1,)), {}
         )
