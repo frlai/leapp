@@ -608,6 +608,23 @@ class TestPatchingBehavior(unittest.TestCase):
         """Ensure patches are removed after each test."""
         _uninstall_patches()
 
+    def test_indexing_preserves_scalar_tensor_construction(self):
+        """Indexing interception must not turn Tensor scalars into Python sequences."""
+        patcher = TorchPatchBackend()
+
+        def check():
+            values = [torch.tensor(1), torch.tensor(-2)]
+            torch.testing.assert_close(torch.tensor(values), torch.tensor([1, -2]))
+            self.assertEqual([int(value) for value in torch.arange(3)], [0, 1, 2])
+
+        check()
+        patcher.install()
+        try:
+            check()
+        finally:
+            patcher.uninstall()
+        check()
+
     def test_numpy_mask_assignment_is_session_scoped(self):
         """Strided NumPy masks retain graph values; inactive/native indices stay native."""
         original = torch.Tensor.__setitem__

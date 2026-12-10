@@ -10,6 +10,7 @@ import functools
 from ..primitives.traced_int import find_recording_int, graph_sizes
 
 import torch
+from torch.overrides import TorchFunctionMode
 
 from leapp.utils.dtype import dtype_to_name
 
@@ -19,6 +20,20 @@ from leapp.utils.shape_contracts import has_variable_inputs
 from leapp.utils.shape_values import suppress_dynamic_shape_tracing, trace_factory
 
 
+class _IndexingMode(TorchFunctionMode):
+    """Observe indexing without changing Tensor's CPython sequence slots."""
+
+    def __init__(self, getitem, setitem):
+        super().__init__()
+        self.handlers = {
+            torch.Tensor.__getitem__: getitem,
+            torch.Tensor.__setitem__: setitem,
+        }
+
+    def __torch_function__(self, function, types, args=(), kwargs=None):
+        return self.handlers.get(function, function)(*args, **(kwargs or {}))
+
+
 class TorchPatchBackend:
     """Apply and restore Torch boundary patches for a tracing session."""
 
@@ -26,8 +41,6 @@ class TorchPatchBackend:
         (torch, "from_numpy"),
         (torch, "as_tensor"),
         (torch, "tensor"),
-        (torch.Tensor, "__setitem__"),
-        (torch.Tensor, "__getitem__"),
     ]
 
     # Called without a traced tensor, so ``__torch_function__`` never sees
@@ -47,6 +60,7 @@ class TorchPatchBackend:
     def __init__(self) -> None:
         self._patches = AttributePatchRegistry()
         self._installed = False
+        self._indexing = None
 
     @property
     def installed(self) -> bool:
@@ -58,12 +72,7 @@ class TorchPatchBackend:
         try:
             for module, name in self._FUNCTIONS:
                 original = getattr(module, name)
-                if name == "__getitem__":
-                    patched = self._create_getitem_patch(original)
-                elif name == "__setitem__":
-                    patched = self._create_setitem_patch(original)
-                else:
-                    patched = self._create_patch(original)
+                patched = self._create_patch(original)
                 self._patches.install(module, name, original, patched)
             for name in self._SHAPE_FUNCTIONS + self._VARIABLE_NODE_SHAPE_FUNCTIONS:
                 original = getattr(torch, name)
@@ -72,6 +81,12 @@ class TorchPatchBackend:
                 )
                 self._patches.install(torch, name, original, patched)
             torch.jit._state.disable()
+            indexing = _IndexingMode(
+                self._create_getitem_patch(torch.Tensor.__getitem__),
+                self._create_setitem_patch(torch.Tensor.__setitem__),
+            )
+            indexing.__enter__()
+            self._indexing = indexing
         except Exception:
             self._patches.restore()
             raise
@@ -80,6 +95,8 @@ class TorchPatchBackend:
     def uninstall(self) -> None:
         if not self._installed:
             return
+        self._indexing.__exit__(None, None, None)
+        self._indexing = None
         self._patches.restore()
         torch.jit._state.enable()
         self._installed = False
