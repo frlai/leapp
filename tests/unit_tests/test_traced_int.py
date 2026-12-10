@@ -32,6 +32,15 @@ def _node_count(ctx):
 
 
 class TestTracedIntType(unittest.TestCase):
+    def test_data_dependent_sizes_survive_copies_and_casts(self):
+        ctx = TracedTensorNode(name="dependent_copies", node_index=0)
+        x = ctx.create_input(torch.tensor([1.0, -1.0, 2.0]), name="x")
+        selected = torch.nonzero(x > 0)
+        for value in (selected.detach(), selected.to(torch.float32), selected.clone()):
+            self.assertIsInstance(value.shape[0], TracedInt)
+            self.assertIsInstance(value.size(0), TracedInt)
+            self.assertEqual(value.shape[0].data, 2)
+
     def test_integer_protocol_and_traced_data(self):
         ctx, n = _traced_count()
         self.assertIsInstance(n, TracedInt)

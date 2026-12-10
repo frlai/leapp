@@ -200,11 +200,15 @@ class TracedTensor(TracedData, torch.Tensor, metaclass=_TracedTensorMeta):
         When not tracing, proxy can be None.
         """
         intermediate_name = self._name_from_proxy(proxy)
-        return TracedTensor(tensor, intermediate_name, self._context, proxy)
+        result = TracedTensor(tensor, intermediate_name, self._context, proxy)
+        result._data_dependent_shape = self._data_dependent_shape
+        return result
 
     def _new_alias(self, tensor: torch.Tensor) -> "TracedTensor":
         """Wrap an identical-layout alias over this stable FX tensor handle."""
-        return TracedTensor(tensor, self.name, self.context_obj, self.proxy)
+        result = TracedTensor(tensor, self.name, self.context_obj, self.proxy)
+        result._data_dependent_shape = self._data_dependent_shape
+        return result
 
     # =========================================================================
     # Static Methods

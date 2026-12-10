@@ -39,7 +39,7 @@ def enabled(tensor):
         not _DYNAMIC_SHAPE_TRACING_SUPPRESSED.get()
         and tensor.is_tracing
         and not tensor.describes_replaced_graph()
-        and has_variable_inputs(tensor.context_obj)
+        and (tensor._data_dependent_shape or has_variable_inputs(tensor.context_obj))
     )
 
 
