@@ -78,7 +78,9 @@ def capture_numpy_call(source, func, args, kwargs):
                 value is not None for value in args[func.nin : func.nin + func.nout]
             )
             if (
-                native_bound.get("out") is not None
+                # Some NumPy versions expose only (*args, **kwargs) for ufuncs.
+                kwargs.get("out") is not None
+                or native_bound.get("out") is not None
                 or native_bound.get("overwrite_input", False)
                 or (func is np.nan_to_num and not native_bound.get("copy", True))
                 or positional_out
